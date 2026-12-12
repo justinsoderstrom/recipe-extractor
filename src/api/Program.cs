@@ -33,8 +33,10 @@ app.MapStaticAssets();
 app.MapHealthChecks("/api/health");
 app.MapIngestionEndpoints();
 
-// Client-side routes fall back to the SPA; unknown /api routes still return 404.
-app.MapFallbackToFile("{*path:regex(^(?!api/).*$)}", "index.html");
+// Any other path is a client-side route, so serve the React app; unknown /api
+// routes still get a real 404 instead of HTML.
+app.MapFallback("/api/{**path}", () => Results.NotFound());
+app.MapFallbackToFile("index.html");
 
 app.Run();
 

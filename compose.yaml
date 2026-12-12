@@ -1,0 +1,27 @@
+# Recipe Extractor on a home server (built for a UGREEN DXP2800, works on any Docker host).
+# Copy .env.example to .env, adjust it, then run:  docker compose up -d --build
+services:
+  recipe-extractor:
+    build: .
+    image: recipe-extractor:local
+    container_name: recipe-extractor
+    restart: unless-stopped
+    # Run as your NAS user so files the app writes are owned by you, not by root.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-UTC}
+      # Accept requests addressed to the NAS by IP or hostname on your LAN.
+      AllowedHosts: "*"
+    volumes:
+      # SQLite job database. Keep it on the NAS's local storage.
+      - ${DATA_DIR:-./data}:/data
+    # The NAS has 8 GB of RAM shared with everything else: cap this app.
+    # .NET reads the container limit and sizes its garbage-collected heap to fit.
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
