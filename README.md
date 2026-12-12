@@ -15,6 +15,8 @@ Docker host. Light, deterministic work runs at home; AI work runs on Microsoft F
 > milestones (see the [roadmap](docs/roadmap.md)), so every job currently ends with
 > "not implemented yet".
 
+<img src="docs/images/mobile-ui.png" alt="The phone UI: a video link field, a Get recipe button, and a list of recent jobs with their status" width="300">
+
 ## How it works
 
 ```mermaid
