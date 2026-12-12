@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>RecipeExtractor.Modules.Ingestion</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RecipeExtractor.Api.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Processing/RecipeExtractor.Modules.Processing.csproj" />
+    <ProjectReference Include="../Recipes/RecipeExtractor.Modules.Recipes.csproj" />
+    <ProjectReference Include="../Notifications/RecipeExtractor.Modules.Notifications.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+</Project>

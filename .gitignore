@@ -25,3 +25,6 @@ Thumbs.db
 *.p12
 *.pem
 *.key
+
+# Local SQLite database created by the API in development
+src/api/data/

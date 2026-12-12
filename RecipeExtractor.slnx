@@ -6,6 +6,12 @@
       <Deploy />
     </Project>
   </Folder>
+  <Folder Name="/src/modules/">
+    <Project Path="src/modules/Ingestion/RecipeExtractor.Modules.Ingestion.csproj" />
+    <Project Path="src/modules/Notifications/RecipeExtractor.Modules.Notifications.csproj" />
+    <Project Path="src/modules/Processing/RecipeExtractor.Modules.Processing.csproj" />
+    <Project Path="src/modules/Recipes/RecipeExtractor.Modules.Recipes.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/api/RecipeExtractor.Api.Tests.csproj" />
   </Folder>
