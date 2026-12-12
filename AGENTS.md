@@ -1,34 +1,50 @@
-# Repository Guidelines
+# Repository guidelines for AI agents
 
-## Project structure and current scope
+Recipe Extractor turns cooking-video links into recipe PDFs on a home NAS. It's an
+open-source **modular monolith**: ASP.NET Core (.NET 10) + React/TypeScript, one Docker
+container. Read [docs/architecture.md](docs/architecture.md) and
+[docs/roadmap.md](docs/roadmap.md) before feature work, and the [ADRs](docs/adr/README.md)
+before changing a decision. Use the terms in [CONTEXT.md](CONTEXT.md).
 
-- `src/web`: React/Vite/strict TypeScript/Tailwind UI and colocated `*.test.tsx` tests.
-- `src/api`: ASP.NET Core .NET 10 API; health endpoint and Development-only OpenAPI.
-- `tests/api`: xUnit v3 integration tests (`*Tests.cs`) with `WebApplicationFactory`.
-- `docs`: development, architecture, roadmap, decisions, and initialization design/plan.
-- `.github`: CI, CodeQL, Dependabot, PR template. `.vscode`: root full-app debugging.
+## Map
 
-This is a foundation, not a working recipe extractor. Read the architecture and
-roadmap before feature work; distinguish future intentions from implemented code.
-Add feature folders when needed rather than empty architectural layers, adapters,
-cloud settings, or simulated product functionality. Keep generated output ignored.
+| Path | What |
+| --- | --- |
+| `src/api` | Host only: `Program.cs` composes modules, serves the built SPA from `wwwroot/` |
+| `src/modules/Ingestion` | Jobs (`Jobs/`), SQLite + migrations (`Persistence/`), worker (`Pipeline/`), `/api/jobs` (`Endpoints/`), link parsing + download (`Sources/`) |
+| `src/modules/Processing` | AI recipe extraction (`Contracts/IRecipeExtractor`) |
+| `src/modules/Recipes` | `Recipe` model, PDF writer (`Contracts/IRecipeDocumentWriter`) |
+| `src/modules/Notifications` | Push notifications (`Contracts/INotifier`) |
+| `src/web` | React 19, Vite, strict TS, Tailwind, TanStack Query; features in `src/features/<name>/` |
+| `tests/api` | xUnit v3 integration, unit and architecture tests |
+| `docs` | Architecture (Mermaid), ADRs, roadmap, self-hosting, development |
+| `Dockerfile`, `compose.yaml`, `.env.example` | Self-hosting |
 
-## Runtime, setup, and commands
+## Module rules (tests enforce these)
 
-Baseline: .NET SDK 10.0.403 (same-band patch roll-forward), Node 26.13.0, npm 11.20.0.
-Run all commands from the repository root. No cloud credentials are required.
+- Only a module's `Contracts` namespace and its `XxxModule` class may be `public`.
+  Everything else is `internal`. Tests see internals via `InternalsVisibleTo`.
+- Allowed references: Ingestion → Processing, Recipes, Notifications; Processing → Recipes.
+  Never add a reference that points back up. Update `ModuleBoundaryTests` and
+  docs/architecture.md together if a new edge is truly needed.
+- A module owns its tables (prefix `<module>_`) and DbContext; never query another's.
+- New integration = implement the module's contract internally and register it in
+  `XxxModule`. Replace the `Pending*` placeholder rather than adding a second one.
+- A pipeline step that is unavailable throws `NotSupportedException` with a
+  user-readable message; the job shows that message. Other exceptions show a generic one.
+- Job state changes only through `ExtractionJob` methods.
+
+## Setup and commands
+
+Baseline: .NET SDK 10.0.403 (patch roll-forward), Node 26.13.0, npm 11.20.0. Run from
+the repository root. No credentials are needed.
 
 ```sh
 npm --prefix src/web ci
 dotnet restore tests/api/RecipeExtractor.Api.Tests.csproj --locked-mode
 ```
 
-Development: `npm --prefix src/web run dev` and
-`dotnet watch --project src/api/RecipeExtractor.Api.csproj`, or the shared
-**Recipe Extractor** F5 configurations in Visual Studio/VS Code. See the development
-guide for editor prerequisites and lifecycle troubleshooting.
-
-Verification:
+Verify before claiming work is done (CI runs exactly these):
 
 ```sh
 npm --prefix src/web run format:check
@@ -36,45 +52,43 @@ npm --prefix src/web run lint
 npm --prefix src/web run typecheck
 npm --prefix src/web test
 npm --prefix src/web run build
-dotnet format src/api/RecipeExtractor.Api.csproj --verify-no-changes --no-restore
-dotnet format tests/api/RecipeExtractor.Api.Tests.csproj --verify-no-changes --no-restore
+for p in src/api/*.csproj src/modules/*/*.csproj tests/api/*.csproj; do dotnet format "$p" --verify-no-changes --no-restore; done
 dotnet build tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-restore
 dotnet test --project tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-build --no-restore
+docker build -t recipe-extractor:dev .   # when touching Docker or project files
 ```
 
-Target .NET projects explicitly, not the solution's JavaScript IDE project. The
-native .NET 10 test runner uses `--project`. Restricted environments may need
-permission for the .NET tooling's local IPC pipes. Report checks that cannot run.
+`dotnet format` must be run per project; formatting one project doesn't check its
+references. Target .NET projects explicitly, not the `.slnx` (it contains the
+JavaScript project). Adding a NuGet package updates `packages.lock.json`; commit it.
+
+Database changes: edit the model, then
+
+```sh
+dotnet ef migrations add <Name> --project src/modules/Ingestion --startup-project src/api --context IngestionDbContext --output-dir Persistence/Migrations
+```
+
+and change the generated migration class from `public` to `internal` (module rule).
+Migrations apply automatically on startup.
 
 ## Style and tests
 
-Use standard C# conventions and descriptive PascalCase types; use camelCase values
-and PascalCase React components in TypeScript. Follow `.editorconfig`, strict TS,
-ESLint, Prettier/Tailwind class sorting, and .NET analyzers. To apply formatting,
-use `npm --prefix src/web run format` and the .NET format commands without
-`--verify-no-changes`. Keep changes focused and avoid unrelated formatting.
+- C#: file-scoped namespaces, primary constructors, `sealed` by default, `TimeProvider`
+  for time, `[LoggerMessage]` source-generated logging, `TypedResults` in endpoints.
+  Warnings are errors.
+- TypeScript: strict, PascalCase components, camelCase values, Prettier + Tailwind order.
+- Test observable behavior through real boundaries: HTTP via `ApiFactory`
+  (real app, temp SQLite file), fakes only at module contracts. Frontend tests stub
+  `fetch`, not hooks. No network or credentials in tests.
+- Every feature gets tests; every fix gets a regression test.
 
-Add observable-behavior tests for features and regression tests for fixes; keep
-them deterministic and independent of private credentials or local machine state.
-Use the real shell/API boundaries rather than placeholder tests or mocked behavior.
-There is no arbitrary coverage threshold. Verify startup/proxy/debugging changes
-with actual processes in addition to static checks. Update documentation and these
-commands when changing tooling; verify commands before claiming they work.
+## Git, security, docs
 
-## Git and review
-
-Use short-lived branches and PRs after the one-time bootstrap. Main requires
-passing frontend/backend checks and resolved conversations, without another
-person's approval. Use concise imperative commit subjects. PRs describe the
-problem, resulting behavior, validation, relevant issues, and review setup; include
-screenshots for visual changes. Do not claim checks passed without reading results.
-
-## Security and configuration
-
-Keep credentials, tokens, and private configuration out of source control. No
-environment file is needed today. Introduce safe examples only for actual supported
-settings, and ignore real local secrets. Never put secrets in browser `VITE_*`
-configuration. Keep dependency lockfiles current and review updates instead of
-forcing audit upgrades. See `SECURITY.md` and the development advisory notes.
-Authentication, Azure, PWA, video ingestion, models, PDFs, and OneDrive remain
-future work until explicitly requested.
+- Short-lived branches, PRs to `main`, concise imperative commit subjects. Include a
+  screenshot for UI changes.
+- Open source: never commit secrets. Secrets come from environment variables / `.env`
+  (ignored) and .NET user-secrets locally. Never put secrets in `VITE_*` variables.
+  Add a setting to `.env.example` only when code reads it.
+- Treat submitted links, captions, transcripts, and model output as untrusted input.
+- When behavior or structure changes, update the matching doc and Mermaid diagram in the
+  same PR. Record significant decisions as a new ADR.

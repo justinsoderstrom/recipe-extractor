@@ -50,7 +50,30 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore tests/api/RecipeExtractor.Api.Tests.csproj --locked-mode
-      - run: dotnet format src/api/RecipeExtractor.Api.csproj --verify-no-changes --no-restore
-      - run: dotnet format tests/api/RecipeExtractor.Api.Tests.csproj --verify-no-changes --no-restore
+      - name: Check C# formatting (every project)
+        run: |
+          for project in src/api/*.csproj src/modules/*/*.csproj tests/api/*.csproj; do
+            dotnet format "$project" --verify-no-changes --no-restore
+          done
       - run: dotnet build tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-restore
       - run: dotnet test --project tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-build --no-restore
+
+  container:
+    name: container
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build the self-hosting image
+        run: docker build --tag recipe-extractor:ci .
+      - name: Start it and check health
+        run: |
+          docker run --detach --name app --publish 8080:8080 recipe-extractor:ci
+          for i in $(seq 1 30); do
+            if curl --silent --fail http://localhost:8080/api/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs app
+          exit 1

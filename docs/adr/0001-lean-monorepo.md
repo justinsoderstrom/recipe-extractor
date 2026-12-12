@@ -1,4 +1,7 @@
-# Use a lean frontend/API monorepo
+# 0001. Use a lean frontend/API monorepo
+
+- **Status:** Accepted. The "no additional projects" part is superseded by [0002](0002-modular-monolith.md).
+- **Date:** 2026-11-01
 
 Keep the React frontend, ASP.NET Core API, tests, and documentation together so
 cross-stack changes and their checks travel in one PR. Begin with the UI and API
