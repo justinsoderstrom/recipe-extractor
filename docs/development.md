@@ -4,15 +4,16 @@
 
 | Location | Responsibility |
 | --- | --- |
-| `src/web` | React/Vite/TypeScript UI, Tailwind, and colocated `*.test.tsx` tests |
-| `src/api` | ASP.NET Core host, health endpoint, development-only OpenAPI |
-| `tests/api` | xUnit HTTP integration tests using `WebApplicationFactory` |
-| `docs` | Architecture, decisions, roadmap, and the initialization design/plan |
-| `.github` | CI, CodeQL, Dependabot, and PR template |
+| `src/web` | React/Vite/TypeScript UI, Tailwind, TanStack Query, colocated `*.test.tsx` tests |
+| `src/api` | ASP.NET Core host: composes modules, health endpoint, development-only OpenAPI, serves the SPA in Docker |
+| `src/modules/*` | Backend modules (Ingestion, Processing, Recipes, Notifications); see [architecture](architecture.md#modules) |
+| `tests/api` | xUnit integration, unit, and module-boundary tests using `WebApplicationFactory` |
+| `docs` | Architecture, ADRs, roadmap, self-hosting |
+| `.github` | CI (frontend, backend, container), CodeQL, Dependabot, PR template |
 | `.vscode` | Root full-app debugging and editor recommendations |
 
-Keep build artifacts, dependencies, caches, logs, and secrets out of Git. Introduce
-feature folders when actual features arrive; do not create empty layers.
+Keep build artifacts, dependencies, caches, logs, local databases, and secrets out of
+Git. Put new backend code in the module that owns it, organized by feature folder.
 
 ## Runtime and first-time setup
 
@@ -28,7 +29,9 @@ npm --prefix src/web ci
 dotnet restore tests/api/RecipeExtractor.Api.Tests.csproj --locked-mode
 ```
 
-No environment file or secret configuration is needed. `npm ci` installs exactly
+No environment file or secret configuration is needed. The API creates its SQLite
+database at `src/api/data/recipe-extractor.db` on first start (ignored by Git); delete
+the folder to start fresh. `npm ci` installs exactly
 the lockfile; it is deliberately not performed implicitly by Visual Studio. Repeat
 it after a branch or dependency change. NuGet's test-project restore includes the
 API and validates both lockfiles. CI uses the same commands on Ubuntu.
@@ -80,7 +83,9 @@ npm --prefix src/web run dev
 ```
 
 The frontend is `http://localhost:5173`; the API is `http://localhost:5080`.
-`GET /api/health` returns plain text `Healthy`. Check it through Vite at
+`GET /api/health` returns plain text `Healthy`. `POST /api/jobs` with
+`{"url": "https://youtube.com/shorts/<id>"}` queues a job; `GET /api/jobs` lists
+recent ones. Check it through Vite at
 `http://localhost:5173/api/health` to verify proxy wiring. Development OpenAPI is
 `http://localhost:5080/openapi/v1.json`; it is intentionally absent in Production.
 The health check indicates host availability only, not readiness of future integrations.
@@ -100,12 +105,13 @@ All commands below run from the root. The README lists the complete CI check seq
 | `npm --prefix src/web run test:watch` | Interactive frontend test runner |
 | `npm --prefix src/web run build` | Typecheck and create the production bundle in `src/web/dist` |
 | `npm --prefix src/web run preview` | Preview an already-built frontend bundle; its inherited `/api` proxy still needs the API running separately |
-| `dotnet build tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-restore` | Build API and test executable |
+| `for p in src/api/*.csproj src/modules/*/*.csproj tests/api/*.csproj; do dotnet format "$p" --verify-no-changes --no-restore; done` | C# formatting check, per project |
+| `dotnet build tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-restore` | Build API, modules, and test executable |
 | `dotnet test --project tests/api/RecipeExtractor.Api.Tests.csproj --configuration Release --no-build --no-restore` | Run xUnit through the .NET 10 native test runner |
+| `docker build -t recipe-extractor:dev .` | Build the self-hosting image (CI also starts it and checks `/api/health`) |
 
-Use `dotnet format src/api/RecipeExtractor.Api.csproj --no-restore` and
-`dotnet format tests/api/RecipeExtractor.Api.Tests.csproj --no-restore` to apply C#
-formatting; add `--verify-no-changes` for the read-only checks used in CI. Keep
+Apply C# formatting with the same loop without `--verify-no-changes`. Run it per
+project: `dotnet format` on one project does not check the projects it references. Keep
 frontend tests next to the code as `*.test.tsx`; backend tests use `*Tests.cs`.
 Test observable behavior without real credentials or network dependencies.
 
@@ -147,4 +153,5 @@ Use short-lived branches and PRs. Required frontend/backend checks and resolved
 conversations protect `main`; another person's approval is not required. Prefer
 concise imperative commit subjects, explain behavior and validation in PRs, and
 include screenshots for visual changes. Dependabot PRs receive the same checks;
-automatic merging is not configured. Deployment and release workflows are deferred.
+automatic merging is not configured. Self-hosting is via Docker Compose; publishing
+prebuilt images is not set up yet.

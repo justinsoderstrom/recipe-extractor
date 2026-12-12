@@ -1,67 +1,180 @@
 # Architecture
 
-## Implemented foundation
+Recipe Extractor is a **modular monolith**: one ASP.NET Core process, one deployable
+container, split inside into modules with enforced boundaries. A React app is built
+into the same container and served by the API.
 
-One repository contains a React/Vite SPA and an independent ASP.NET Core API.
-The frontend currently renders a responsive development-status page. The API
-provides `GET /api/health` and Development-only OpenAPI. Integration tests run an
-in-memory API host; frontend tests render the real shell in jsdom.
+Diagrams use [Mermaid](https://mermaid.js.org/) so GitHub renders them and they stay
+diffable text. Sections marked _planned_ describe the roadmap, not current code.
 
-During local development, Vite proxies `/api` unchanged to the loopback API. No
-cross-origin API access policy is required. Editor profiles coordinate the two
-processes; explicit npm/dotnet commands remain the build and CI source of truth.
-There is no authentication, persistence, background worker, PWA service worker,
-cloud resource, or recipe-processing implementation.
+## System context
 
-## Intended product direction — not implemented
+```mermaid
+flowchart TB
+    person["👤 Family member<br/>(phone on home Wi-Fi)"]
+    subgraph home["Home network"]
+        subgraph nas["UGREEN DXP2800 NAS · Docker"]
+            app["Recipe Extractor container<br/>.NET 10 · ~50 MB RAM idle"]
+        end
+        share[/"NAS share: Recipes/ (planned)"/]
+    end
+    youtube["YouTube"]
+    foundry["Microsoft Foundry<br/>speech-to-text · LLM · vision"]
+    ntfy["ntfy.sh (or self-hosted ntfy)"]
 
-An allowed user signs in using a personal Microsoft account and submits an
-accessible public cooking-video link. A background workflow will acquire source
-material, extract any recipes, produce a PDF, and upload it to that user's own
-personal OneDrive Recipes folder. Initially, only two explicitly allowed accounts
-will have access. Public source access does not make the running app public.
+    person -->|"HTTP :8080<br/>submit link, see status"| app
+    app -->|"yt-dlp (planned)"| youtube
+    app -->|"HTTPS (planned)"| foundry
+    app -->|"write PDF (planned)"| share
+    app -->|"publish (planned)"| ntfy
+    ntfy -->|push notification| person
+    person -->|"open PDF (UGOS app / SMB)"| share
+```
 
-Inaccessible sources should fail clearly; access restrictions will not be bypassed.
-Public YouTube and Facebook links are examples to investigate, not a promise that
-every platform/link is supported. Source acquisition needs a feasibility milestone
-before choosing download/transcription tools. Video-file upload is a possible
-fallback idea, not a committed requirement. A valid video containing no recipe is
-a distinct outcome to design rather than an invitation to invent ingredients.
+**Split of work** ([ADR 0003](adr/0003-self-host-on-nas-with-azure-ai.md)): anything
+deterministic and cheap (downloading, PDF rendering, storage, the queue) runs on the
+NAS. Anything that needs a big model runs on Azure, pay-per-use.
 
-## Future boundaries
+## Modules
 
-Keep acquisition, model-assisted extraction, PDF rendering, and OneDrive delivery
-separate when their responsibilities become concrete. Background work must survive
-request completion and eventually support durable status, explicit failures, and
-appropriate cancellation/retry behavior. Do not implement a fire-and-forget request
-task and assume it provides durable processing.
+```mermaid
+flowchart LR
+    host["RecipeExtractor.Api<br/><i>host: composes modules,<br/>serves the React app</i>"]
+    subgraph modules["src/modules"]
+        ingestion["<b>Ingestion</b><br/>job API · SQLite job store<br/>background worker · source download"]
+        processing["<b>Processing</b><br/>IRecipeExtractor<br/>(Foundry, planned)"]
+        recipes["<b>Recipes</b><br/>Recipe · IRecipeDocumentWriter<br/>(PDF to NAS, planned)"]
+        notifications["<b>Notifications</b><br/>INotifier<br/>(log now, ntfy planned)"]
+    end
+    host --> ingestion & processing & recipes & notifications
+    ingestion -->|Contracts| processing
+    ingestion -->|Contracts| recipes
+    ingestion -->|Contracts| notifications
+    processing -->|Contracts| recipes
+```
 
-Azure is the initial hosting direction and Microsoft Foundry the initial model
-direction. Actual hosting, queues, storage, identity configuration, models, PDF
-library, and recipe/job schemas will be selected in their feature designs.
-No specific Azure products are provisioned or implied by this scaffold.
+| Module | Owns | Public surface (`Contracts`) |
+| --- | --- | --- |
+| Ingestion | Extraction jobs, `ingestion_jobs` table, `/api/jobs`, the worker, link validation, source download | none: it's the orchestrator |
+| Processing | AI calls to Microsoft Foundry | `IRecipeExtractor`, `SourceMaterial` |
+| Recipes | The recipe model, PDF rendering, the output folder | `Recipe`, `IRecipeDocumentWriter`, `RecipeDocument` |
+| Notifications | Push delivery | `INotifier`, `Notification` |
 
-Treat model calls as a replaceable integration boundary. An adapter remains an
-appropriate approach; evaluate existing .NET abstractions such as
-[Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai)
-when the first model integration establishes the required capabilities. Do not
-create an unused interface or assume all providers accept the same video inputs.
-Calling a locally hosted model is a V2 stretch goal, not a commitment to moving
-the entire app and its storage off Azure.
+### Boundary rules (enforced by tests)
 
-## Security design still needed before features
+Each module is one class library. Everything is `internal` except its `Contracts`
+namespace and its `XxxModule` registration class. `ModuleBoundaryTests` fails the build if:
 
-- Require sign-in and an explicit account allowlist before deploying the private app.
-- Obtain each user's delegated Microsoft Graph consent for their own OneDrive;
-  design secure token storage, renewal, revocation, and account/data isolation.
-- Treat submitted URLs as untrusted: validate schemes/destinations/redirects and
-  prevent requests to private/internal services; bound download size and duration.
-- Treat videos, transcripts, and model output as untrusted content. Plan prompt-
-  injection handling, output validation, provenance, and review of uncertain recipes.
-- Keep source media, recipe artifacts, and tokens private; select retention and
-  deletion policies before storing them. Avoid sensitive data in logs.
-- Use HTTPS for any deployment. PWA installation, cache/update behavior, offline
-  expectations, and authentication interactions need their own design.
+- a module makes any other type public, or
+- a module references a module that isn't in its allowed list (the arrows above).
 
-These are future implementation requirements, not claims about controls already
-present in this local shell.
+So Ingestion can call `IRecipeExtractor` but cannot touch Processing's Foundry client,
+and Recipes can never depend on Ingestion. Modules also own their tables (prefixed with
+the module name) and never query another module's tables. Why this shape, and not
+microservices or Clean Architecture layers: [ADR 0002](adr/0002-modular-monolith.md).
+
+## Job lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued: POST /api/jobs
+    Queued --> Running: worker picks oldest
+    Running --> Completed: recipe(s) found, PDF saved
+    Running --> NoRecipeFound: video has no recipe
+    Running --> Failed: error or unsupported step
+    Running --> Queued: app restarted mid-job
+    Completed --> [*]
+    NoRecipeFound --> [*]
+    Failed --> [*]
+```
+
+Transitions live in `ExtractionJob` methods (`Start`, `Complete`, `Fail`, ...), which
+throw on an invalid move, so no code can put a job in an impossible state.
+
+## Processing a job
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Phone
+    participant API as Ingestion API
+    participant DB as SQLite
+    participant W as ExtractionJobWorker
+    participant P as Processing
+    participant R as Recipes
+    participant N as Notifications
+
+    Phone->>API: POST /api/jobs {url}
+    API->>API: validate + normalize link
+    API->>DB: insert job (Queued)
+    API-->>W: ring doorbell (JobQueueSignal)
+    API-->>Phone: 202 Accepted + Location
+    W->>DB: take oldest Queued, mark Running
+    W->>W: fetch source (yt-dlp, planned)
+    W->>P: ExtractAsync(source material)
+    P-->>W: recipes (maybe none)
+    W->>R: WriteAsync(recipes) → PDF on NAS
+    W->>DB: mark Completed / NoRecipeFound / Failed
+    W->>N: NotifyAsync(...)
+    loop every 3 s while a job is active
+        Phone->>API: GET /api/jobs
+    end
+```
+
+The background job design (SQLite as the queue, a hosted service as the worker, a
+channel as a wake-up signal, one job at a time) is in
+[ADR 0004](adr/0004-sqlite-hosted-service-job-queue.md).
+
+## Deployment
+
+```mermaid
+flowchart LR
+    subgraph image["Docker image (multi-stage)"]
+        direction TB
+        s1["node:26 → npm run build"] --> s3
+        s2["dotnet/sdk:10.0 → publish"] --> s3
+        s3["dotnet/aspnet:10.0 runtime<br/>API + wwwroot/ (React)"]
+    end
+    image --> container["container :8080<br/>user PUID:PGID · 512 MB cap"]
+    container --- vol[("./data → /data<br/>recipe-extractor.db")]
+```
+
+One container serves both the API and the static React files, so the NAS runs one small
+process. In development, Vite serves the frontend with hot reload and proxies `/api`.
+
+## Frontend
+
+`src/web` is React 19 + TypeScript (strict) + Vite + Tailwind CSS.
+
+- **Feature folders.** `src/features/jobs/` holds the API client, hooks, and components
+  for jobs, mirroring backend modules. New features get new folders.
+- **Server state with TanStack Query.** `useJobs` / `useSubmitJob` own fetching,
+  caching, and polling (only while a job is active). Components stay declarative:
+  no hand-written `useEffect` + `fetch`.
+- **Typed API client.** `api.ts` mirrors the C# `JobResponse`. A 400 becomes a
+  `ValidationError` carrying the server's message.
+- **Phone-friendly entry.** `/?url=<link>` pre-fills the form, so an iOS Shortcut or
+  Android share action can open the app straight from the YouTube share sheet.
+
+## Configuration
+
+Settings come from `appsettings.json`, overridden by environment variables
+(`Section__Key`). Nothing secret is in the repository; secrets added later (Foundry key,
+ntfy token) use .NET user-secrets locally and `.env` on the NAS.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `ConnectionStrings__RecipeExtractor` | `Data Source=data/recipe-extractor.db` (`/data/...` in Docker) | SQLite file; folder is created on start |
+| `AllowedHosts` | localhost only (`*` in Compose) | Host header filter |
+| `ASPNETCORE_HTTP_PORTS` | `8080` in Docker | |
+
+## Security notes
+
+- **No authentication.** Safe only on a trusted network. Remote access is planned via
+  Tailscale, not port forwarding.
+- **Untrusted input.** Submitted links are parsed strictly: only HTTPS YouTube hosts and
+  11-character video IDs are accepted, and the server rebuilds the URL itself. This
+  prevents the NAS from being pointed at internal addresses (SSRF).
+- **Untrusted content (planned).** Captions, transcripts, and model output are treated as
+  data: structured output, validation, and "no recipe" as a valid answer.
+- **Logs** contain links and job IDs, never secrets.

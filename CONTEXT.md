@@ -1,18 +1,25 @@
-# Recipe extraction
+# Domain language
 
-A recipe extraction turns source cooking content into recipes that a user can
-keep. This glossary names intended domain concepts; it does not imply implementation.
+The words the code and docs use. Keep names in code consistent with this list.
 
-## Language
+**Source video**: A publicly accessible cooking video (a YouTube Short today) that a
+person submits by link.
 
-**Source video**: Publicly accessible cooking-video content supplied for extraction.
+**Source link**: A validated, normalized link to a source video. Only links on known
+hosts are accepted.
 
-**Extraction job**: One attempt to identify recipes from a source video and prepare
-the resulting document for its requesting user.
-_Avoid_: AI agent, when referring to the whole processing workflow.
+**Extraction job**: One attempt to turn a source video into a recipe document. It moves
+through `Queued → Running → Completed | NoRecipeFound | Failed`.
+_Avoid_: "AI agent" for the whole workflow; "task" for the job.
 
-**Recipe**: A set of ingredients and preparation instructions identified in source
-content. A source video may contain no recipe or more than one.
+**Source material**: Everything fetched for a job that may contain the recipe: title,
+caption, and the downloaded media (for speech and on-screen text).
 
-**Recipe document**: A PDF containing the recipes produced by an extraction job.
-_Avoid_: Recipe, when referring to the file rather than its contents.
+**Recipe**: Ingredients and steps identified in source material. A video may contain
+none or several. The app never invents one.
+
+**Recipe document**: The PDF that holds a job's recipes, saved to the NAS.
+_Avoid_: "recipe" when you mean the file.
+
+**Module**: A vertical slice of the backend (Ingestion, Processing, Recipes,
+Notifications) that owns its data and exposes only its `Contracts`.
