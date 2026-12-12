@@ -31,6 +31,8 @@ WORKDIR /app
 ENV ASPNETCORE_HTTP_PORTS=8080 \
     ConnectionStrings__RecipeExtractor="Data Source=/data/recipe-extractor.db"
 COPY --from=api /app ./
+# Create /data owned by the app user, so an unmounted (anonymous) volume is writable too.
+RUN mkdir /data && chown $APP_UID /data
 USER $APP_UID
 EXPOSE 8080
 VOLUME ["/data"]
